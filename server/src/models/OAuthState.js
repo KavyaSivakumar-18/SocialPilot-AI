@@ -1,27 +1,27 @@
-import { query } from '../config/db.js';
-import { toPgTimestamp } from '../utils/dbHelpers.js';
+import { get, run } from '../config/db.js';
+import { nowIso, toSqlTimestamp } from '../utils/dbHelpers.js';
 
 export async function createState({ state, userId, platform = 'both', expiresAt }) {
-  await query('DELETE FROM oauth_states WHERE expires_at <= NOW()');
-  await query(
-    `INSERT INTO oauth_states (state, user_id, platform, expires_at)
-     VALUES ($1, $2, $3, $4)`,
-    [state, userId, platform, toPgTimestamp(expiresAt)]
+  run('DELETE FROM oauth_states WHERE expires_at <= ?', [nowIso()]);
+  run(
+    `INSERT INTO oauth_states (state, user_id, platform, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [state, Number(userId), platform, toSqlTimestamp(expiresAt), nowIso()]
   );
 }
 
 export async function consumeState(state) {
-  const { rows } = await query(
+  const row = get(
     `DELETE FROM oauth_states
-     WHERE state = $1 AND expires_at > NOW()
+     WHERE state = ? AND expires_at > ?
      RETURNING id, state, user_id, platform`,
-    [state]
+    [state, nowIso()]
   );
-  if (!rows[0]) return null;
+  if (!row) return null;
   return {
-    id: rows[0].id,
-    state: rows[0].state,
-    userId: rows[0].user_id,
-    platform: rows[0].platform,
+    id: row.id,
+    state: row.state,
+    userId: row.user_id,
+    platform: row.platform,
   };
 }

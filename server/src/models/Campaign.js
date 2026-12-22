@@ -1,5 +1,5 @@
-import { query } from '../config/db.js';
-import { parseJson, toIsoOrNull, toPgTimestamp } from '../utils/dbHelpers.js';
+import { all, get, run } from '../config/db.js';
+import { nowIso, parseJson, toIsoOrNull, toSqlTimestamp } from '../utils/dbHelpers.js';
 
 export function mapCampaign(row) {
   if (!row) return null;
@@ -29,31 +29,26 @@ export function mapCampaign(row) {
 }
 
 export async function listByUser(userId) {
-  const { rows } = await query(
-    'SELECT * FROM campaigns WHERE user_id = $1 ORDER BY created_at DESC',
-    [userId]
-  );
-  return rows.map(mapCampaign);
+  return all('SELECT * FROM campaigns WHERE user_id = ? ORDER BY created_at DESC', [
+    Number(userId),
+  ]).map(mapCampaign);
 }
 
 export async function findById(id) {
-  const { rows } = await query('SELECT * FROM campaigns WHERE id = $1 LIMIT 1', [id]);
-  return mapCampaign(rows[0]);
+  return mapCampaign(get('SELECT * FROM campaigns WHERE id = ? LIMIT 1', [Number(id)]));
 }
 
 export async function createCampaign(data) {
-  const { rows } = await query(
+  const now = nowIso();
+  const row = get(
     `INSERT INTO campaigns (
       user_id, campaign_name, brand_name, industry, topic, target_audience,
       language, tone, content_type, platforms, total_posts, posts_per_day,
-      publishing_times, start_date, end_date, timezone, status, is_demo
-    ) VALUES (
-      $1, $2, $3, $4, $5, $6,
-      $7, $8, $9, $10::jsonb, $11, $12,
-      $13::jsonb, $14, $15, $16, $17, $18
-    ) RETURNING *`,
+      publishing_times, start_date, end_date, timezone, status, is_demo, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    RETURNING *`,
     [
-      data.userId,
+      Number(data.userId),
       data.campaignName,
       data.brandName || '',
       data.industry || '',
@@ -66,22 +61,26 @@ export async function createCampaign(data) {
       Number(data.totalPosts || 0),
       Number(data.postsPerDay || 3),
       JSON.stringify(data.publishingTimes || ['09:00', '13:00', '18:00']),
-      toPgTimestamp(data.startDate),
-      toPgTimestamp(data.endDate),
+      toSqlTimestamp(data.startDate),
+      toSqlTimestamp(data.endDate),
       data.timezone || 'UTC',
       data.status || 'Draft',
-      Boolean(data.isDemo),
+      data.isDemo ? 1 : 0,
+      now,
+      now,
     ]
   );
-  return mapCampaign(rows[0]);
+  return mapCampaign(row);
 }
 
 export async function updateStatus(id, userId, status) {
-  const { rows } = await query(
-    `UPDATE campaigns SET status = $1 WHERE id = $2 AND user_id = $3 RETURNING *`,
-    [status, id, userId]
+  const row = get(
+    `UPDATE campaigns SET status = ?, updated_at = ?
+     WHERE id = ? AND user_id = ?
+     RETURNING *`,
+    [status, nowIso(), Number(id), Number(userId)]
   );
-  return mapCampaign(rows[0]);
+  return mapCampaign(row);
 }
 
 export async function updateSchedule(
@@ -89,29 +88,34 @@ export async function updateSchedule(
   userId,
   { startDate, endDate, postsPerDay, publishingTimes, timezone, status }
 ) {
-  await query(
+  run(
     `UPDATE campaigns
-     SET start_date = $1,
-         end_date = $2,
-         posts_per_day = $3,
-         publishing_times = $4::jsonb,
-         timezone = $5,
-         status = $6
-     WHERE id = $7 AND user_id = $8`,
+     SET start_date = ?,
+         end_date = ?,
+         posts_per_day = ?,
+         publishing_times = ?,
+         timezone = ?,
+         status = ?,
+         updated_at = ?
+     WHERE id = ? AND user_id = ?`,
     [
-      toPgTimestamp(startDate),
-      toPgTimestamp(endDate),
+      toSqlTimestamp(startDate),
+      toSqlTimestamp(endDate),
       Number(postsPerDay || 3),
       JSON.stringify(publishingTimes || ['09:00', '13:00', '18:00']),
       timezone || 'UTC',
       status || 'Scheduled',
-      id,
-      userId,
+      nowIso(),
+      Number(id),
+      Number(userId),
     ]
   );
 }
 
 export async function deleteCampaign(id, userId) {
-  const result = await query('DELETE FROM campaigns WHERE id = $1 AND user_id = $2', [id, userId]);
-  return result.rowCount > 0;
+  const result = run('DELETE FROM campaigns WHERE id = ? AND user_id = ?', [
+    Number(id),
+    Number(userId),
+  ]);
+  return result.changes > 0;
 }

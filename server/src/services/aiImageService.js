@@ -18,7 +18,11 @@ function aspectToOpenAISize(aspectRatio) {
   }
 }
 
-async function generateWithGeminiImagen({ prompt, aspectRatio }) {
+/**
+ * Generates an image via Google AI Studio using the official @google/genai SDK
+ * and `ai.models.generateContent` (no Vertex AI / service account required).
+ */
+async function generateWithGemini({ prompt, aspectRatio }) {
   const ai = new GoogleGenAI({ apiKey: env.geminiApiKey });
   const validRatio = ['1:1', '3:4', '4:3', '9:16', '16:9'].includes(aspectRatio)
     ? aspectRatio
@@ -26,39 +30,39 @@ async function generateWithGeminiImagen({ prompt, aspectRatio }) {
     ? '3:4'
     : '1:1';
 
-  const model = String(env.geminiImagenModel || '').trim() || 'gemini-3.1-flash-lite-image';
-
-  // Imagen models via generateImages are Vertex-only; fail fast with a clear actionable error
-  if (!model.startsWith('gemini-')) {
-    throw new AppError(
-      `Model "${model}" uses generateImages, which is only supported on Vertex AI / Gemini Enterprise Agent Platform — not Google AI Studio API keys. Set GEMINI_IMAGEN_MODEL=gemini-3.1-flash-lite-image (with billing enabled) or IMAGE_API_PROVIDER=openai in server/.env.`,
-      400,
-      'IMAGEN_VERTEX_ONLY',
-      { retryable: false, details: { model } }
-    );
-  }
+  const model = String(env.geminiImagenModel || '').trim() || 'gemini-3.1-flash-image';
 
   try {
     const exec = await executeWithGeminiRetry({
       operation: 'image-generation',
       primaryModel: model,
-      fallbackModels: [], // Do not silently switch image models without explicit user configuration
+      fallbackModels: [], // Never silently switch image models
       maxAttempts: env.geminiMaxRetries,
       timeoutMs: Math.max(env.geminiRequestTimeoutMs, 45000),
       baseDelayMs: 1200,
       fn: async (targetModel) => {
         const response = await ai.models.generateContent({
           model: targetModel,
-          contents: `${prompt} (Aspect ratio: ${validRatio})`,
-          config: { responseModalities: ['IMAGE'] },
+          contents: `Create a high-quality social media marketing image (${validRatio} aspect ratio, no overlaid text unless requested): ${prompt}`,
+          config: {
+            responseModalities: ['IMAGE'],
+          },
         });
-        const part = response?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
-        if (!part) {
-          throw new AppError('Gemini image model did not return image bytes.', 502, 'IMAGE_API_EMPTY');
+
+        const parts = response?.candidates?.[0]?.content?.parts || [];
+        const imgPart = parts.find((p) => p?.inlineData?.data);
+        if (!imgPart) {
+          throw new AppError(
+            `Model "${targetModel}" did not return image data. Try refining your prompt.`,
+            502,
+            'IMAGE_API_EMPTY',
+            { retryable: false }
+          );
         }
+
         return {
-          buffer: Buffer.from(part.inlineData.data, 'base64'),
-          mimeType: part.inlineData.mimeType || 'image/png',
+          buffer: Buffer.from(imgPart.inlineData.data, 'base64'),
+          mimeType: imgPart.inlineData.mimeType || 'image/png',
           provider: targetModel,
         };
       },
@@ -70,31 +74,47 @@ async function generateWithGeminiImagen({ prompt, aspectRatio }) {
 
     if (info.kind === 'QUOTA_BILLING_REQUIRED') {
       throw new AppError(
-        `Image generation quota/billing limit reached for "${model}". Your Google AI Studio key currently has no image-generation quota on the free tier. Enable billing in AI Studio, set IMAGE_API_PROVIDER=openai, or upload images manually.`,
+        `Google AI Studio quota/billing limit reached (HTTP 429) for "${model}". Your API key is valid and connected, but Google's free tier grants 0 image-generation quota for Gemini image models. Enable billing in Google AI Studio, configure OPENAI_API_KEY, or upload images manually.`,
         429,
         'IMAGE_QUOTA_EXCEEDED',
         { retryable: false, details: { model, kind: info.kind } }
       );
     }
-    if (info.kind === 'AUTH_INVALID' || info.kind === 'PERMISSION_DENIED') {
+    if (info.kind === 'AUTH_INVALID') {
       throw new AppError(
-        'Image API authentication or permission failed. Verify GEMINI_API_KEY in server/.env.',
-        info.status,
+        'Gemini API key is invalid. Verify GEMINI_API_KEY in server/.env.',
+        401,
         'IMAGE_AUTH_ERROR',
+        { retryable: false }
+      );
+    }
+    if (info.kind === 'PERMISSION_DENIED') {
+      throw new AppError(
+        `Permission denied for image model "${model}". Check API key permissions in Google AI Studio.`,
+        403,
+        'IMAGE_PERMISSION_ERROR',
         { retryable: false }
       );
     }
     if (info.kind === 'MODEL_NOT_FOUND') {
       throw new AppError(
-        `Image model "${model}" is not available for your API key.`,
+        `Image model "${model}" is not supported for your API key. Update GEMINI_IMAGEN_MODEL in server/.env (e.g., gemini-3.1-flash-image).`,
         404,
         'IMAGE_MODEL_ERROR',
         { retryable: false }
       );
     }
+    if (info.kind === 'INVALID_REQUEST') {
+      throw new AppError(
+        'Invalid image generation request. Refine your prompt and try again.',
+        400,
+        'IMAGE_INVALID_REQUEST',
+        { retryable: false }
+      );
+    }
     if (info.retryable) {
       throw new AppError(
-        'Image generation service is temporarily busy. Your prompt is preserved — please click Retry.',
+        'Gemini image generation is temporarily busy. Your prompt is preserved — please click Retry.',
         503,
         'IMAGE_TEMPORARILY_UNAVAILABLE',
         { retryable: true, details: { model, kind: info.kind } }
@@ -165,7 +185,7 @@ async function generateWithOpenAI({ prompt, aspectRatio }) {
 
 /**
  * Generates an image using the configured REAL image generation API and saves it to /uploads/images.
- * Retries happen strictly before writing any file or database record (no duplicates).
+ * Retries happen strictly before writing any file or SQLite record (no duplicates).
  */
 export async function generateImageAsset({ prompt, aspectRatio = '1:1' }) {
   if (!isImageApiConfigured()) {
@@ -182,7 +202,7 @@ export async function generateImageAsset({ prompt, aspectRatio = '1:1' }) {
   const result =
     env.imageApiProvider === 'openai'
       ? await generateWithOpenAI({ prompt, aspectRatio })
-      : await generateWithGeminiImagen({ prompt, aspectRatio });
+      : await generateWithGemini({ prompt, aspectRatio });
 
   const ext = result.mimeType.includes('jpeg')
     ? '.jpg'

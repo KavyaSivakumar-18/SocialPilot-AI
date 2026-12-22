@@ -1,93 +1,76 @@
-import pg from 'pg';
-import env from './env.js';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import Database from 'better-sqlite3';
+import env from '../config/env.js';
 
-const { Pool } = pg;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SCHEMA_PATH = path.resolve(__dirname, '../../database/schema.sql');
 
-let pool = null;
+let db = null;
 let connected = false;
 
 /**
- * Returns the reusable PostgreSQL connection pool (singleton).
+ * Returns the reusable SQLite database instance (singleton).
+ * Automatically creates parent directories, enables WAL + foreign keys, and applies schema.sql.
  */
-export function getPool() {
-  if (!pool) {
-    pool = new Pool({
-      host: env.db.host,
-      port: env.db.port,
-      user: env.db.user,
-      password: env.db.password,
-      database: env.db.database,
-      max: env.db.max,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 8000,
-      ssl: env.db.ssl,
-    });
+export function getDb() {
+  if (!db) {
+    const dir = path.dirname(env.sqliteDbPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    db = new Database(env.sqliteDbPath);
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    db.pragma('busy_timeout = 5000');
 
-    pool.on('error', (err) => {
-      console.error('[PostgreSQL] Unexpected idle database connection error:', err.message);
-      connected = false;
-    });
+    const schemaSql = fs.readFileSync(SCHEMA_PATH, 'utf8');
+    db.exec(schemaSql);
+    connected = true;
   }
-  return pool;
+  return db;
 }
 
-/**
- * Executes a parameterized PostgreSQL query ($1, $2, ...).
- * Example: const result = await query('SELECT * FROM users WHERE email = $1', [email]);
- */
-export async function query(text, params = []) {
-  return getPool().query(text, params);
+export function get(sql, params = []) {
+  return getDb().prepare(sql).get(...params);
 }
 
-/**
- * Runs a callback inside a PostgreSQL transaction (BEGIN / COMMIT / ROLLBACK).
- */
-export async function withTransaction(fn) {
-  const client = await getPool().connect();
-  try {
-    await client.query('BEGIN');
-    const result = await fn(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
+export function all(sql, params = []) {
+  return getDb().prepare(sql).all(...params);
 }
 
-/**
- * Tests the PostgreSQL Database connection on Backend startup.
- */
+export function run(sql, params = []) {
+  return getDb().prepare(sql).run(...params);
+}
+
+export function withTransaction(fn) {
+  const tx = getDb().transaction(fn);
+  return tx();
+}
+
 export async function connectDB() {
   try {
-    const client = await getPool().connect();
-    await client.query('SELECT NOW()');
-    client.release();
+    const instance = getDb();
+    instance.prepare('SELECT 1 AS ok').get();
     connected = true;
-    console.log(
-      `[PostgreSQL] Connected to ${env.db.host}:${env.db.port}/${env.db.database}`
-    );
+    console.log(`[SQLite] Connected to ${env.sqliteDbPath}`);
     return true;
   } catch (err) {
     connected = false;
-    console.error('[PostgreSQL] Connection error:', err.message);
-    console.error(
-      '[PostgreSQL] Verify DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, and DB_NAME in server/.env, and ensure PostgreSQL Database is running.'
-    );
+    console.error('[SQLite] Connection error:', err.message);
     return false;
   }
 }
 
 export async function closeDB() {
-  if (pool) {
-    await pool.end();
-    pool = null;
+  if (db) {
+    db.close();
+    db = null;
     connected = false;
   }
 }
 
 export function isDbConnected() {
-  return connected;
+  return connected && Boolean(db);
 }

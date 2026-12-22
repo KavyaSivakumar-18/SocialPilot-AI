@@ -14,7 +14,7 @@ import { createNotification } from '../services/notificationService.js';
 
 const router = express.Router();
 
-// Public OAuth callback endpoint (authenticated via one-time CSRF state stored in PostgreSQL)
+// Public OAuth callback endpoint (authenticated via one-time CSRF state stored in SQLite)
 router.get('/meta/callback', async (req, res) => {
   const redirectBase = `${env.clientUrl.replace(/\/$/, '')}/accounts`;
   try {

@@ -135,7 +135,7 @@ export default function Accounts() {
         <p className="text-xs sm:text-sm text-emerald-900 dark:text-emerald-200 leading-relaxed">
           SocialPilot AI uses <strong>official Meta OAuth 2.0</strong> only. We never ask for or
           store your Instagram or Facebook password. Access tokens are encrypted with AES-256-GCM
-          before being saved to PostgreSQL.
+          before being saved to SQLite.
         </p>
       </div>
 

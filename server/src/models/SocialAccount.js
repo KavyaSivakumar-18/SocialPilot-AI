@@ -1,5 +1,5 @@
-import { query } from '../config/db.js';
-import { parseJson, toIsoOrNull, toPgTimestamp } from '../utils/dbHelpers.js';
+import { all, get, run } from '../config/db.js';
+import { nowIso, parseJson, toIsoOrNull, toSqlTimestamp } from '../utils/dbHelpers.js';
 
 export function mapSocialAccount(row, { includeToken = false } = {}) {
   if (!row) return null;
@@ -28,62 +28,61 @@ export function mapSocialAccount(row, { includeToken = false } = {}) {
 }
 
 export async function listByUser(userId) {
-  const { rows } = await query(
-    'SELECT * FROM social_accounts WHERE user_id = $1 ORDER BY created_at DESC',
-    [userId]
-  );
-  return rows.map((r) => mapSocialAccount(r));
+  return all('SELECT * FROM social_accounts WHERE user_id = ? ORDER BY created_at DESC', [
+    Number(userId),
+  ]).map((r) => mapSocialAccount(r));
 }
 
 export async function countActiveByUser(userId) {
-  const { rows } = await query(
-    'SELECT COUNT(*)::int AS count FROM social_accounts WHERE user_id = $1 AND is_active = TRUE',
-    [userId]
+  const row = get(
+    'SELECT COUNT(*) AS count FROM social_accounts WHERE user_id = ? AND is_active = 1',
+    [Number(userId)]
   );
-  return Number(rows[0]?.count || 0);
+  return Number(row?.count || 0);
 }
 
 export async function findActiveForPlatform(userId, platform, { includeToken = false } = {}) {
-  const { rows } = await query(
+  const row = get(
     `SELECT * FROM social_accounts
-     WHERE user_id = $1 AND platform = $2 AND is_active = TRUE
+     WHERE user_id = ? AND platform = ? AND is_active = 1
      ORDER BY is_demo ASC, updated_at DESC
      LIMIT 1`,
-    [userId, platform]
+    [Number(userId), platform]
   );
-  return mapSocialAccount(rows[0], { includeToken });
+  return mapSocialAccount(row, { includeToken });
 }
 
 export async function listActiveLiveByUser(userId) {
-  const { rows } = await query(
+  return all(
     `SELECT * FROM social_accounts
-     WHERE user_id = $1 AND is_active = TRUE AND is_demo = FALSE`,
-    [userId]
-  );
-  return rows.map((r) => mapSocialAccount(r, { includeToken: true }));
+     WHERE user_id = ? AND is_active = 1 AND is_demo = 0`,
+    [Number(userId)]
+  ).map((r) => mapSocialAccount(r, { includeToken: true }));
 }
 
 export async function upsertAccount(data) {
-  await query(
+  const now = nowIso();
+  run(
     `INSERT INTO social_accounts (
       user_id, platform, account_id, account_name, username,
       page_id, page_name, profile_picture, account_type,
-      encrypted_access_token, token_expires_at, is_active, is_demo, metadata
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
+      encrypted_access_token, token_expires_at, is_active, is_demo, metadata, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (user_id, platform, account_id) DO UPDATE SET
-      account_name = EXCLUDED.account_name,
-      username = EXCLUDED.username,
-      page_id = EXCLUDED.page_id,
-      page_name = EXCLUDED.page_name,
-      profile_picture = EXCLUDED.profile_picture,
-      account_type = EXCLUDED.account_type,
-      encrypted_access_token = EXCLUDED.encrypted_access_token,
-      token_expires_at = EXCLUDED.token_expires_at,
-      is_active = EXCLUDED.is_active,
-      is_demo = EXCLUDED.is_demo,
-      metadata = EXCLUDED.metadata`,
+      account_name = excluded.account_name,
+      username = excluded.username,
+      page_id = excluded.page_id,
+      page_name = excluded.page_name,
+      profile_picture = excluded.profile_picture,
+      account_type = excluded.account_type,
+      encrypted_access_token = excluded.encrypted_access_token,
+      token_expires_at = excluded.token_expires_at,
+      is_active = excluded.is_active,
+      is_demo = excluded.is_demo,
+      metadata = excluded.metadata,
+      updated_at = excluded.updated_at`,
     [
-      data.userId,
+      Number(data.userId),
       data.platform,
       data.accountId,
       data.accountName,
@@ -93,28 +92,30 @@ export async function upsertAccount(data) {
       data.profilePicture || '',
       data.accountType || 'BUSINESS',
       data.encryptedAccessToken,
-      toPgTimestamp(data.tokenExpiresAt),
-      data.isActive !== false,
-      Boolean(data.isDemo),
+      toSqlTimestamp(data.tokenExpiresAt),
+      data.isActive === false ? 0 : 1,
+      data.isDemo ? 1 : 0,
       JSON.stringify(data.metadata || {}),
+      now,
+      now,
     ]
   );
 }
 
 export async function updateActive(id, userId, isActive) {
-  const { rows } = await query(
-    `UPDATE social_accounts SET is_active = $1
-     WHERE id = $2 AND user_id = $3
+  const row = get(
+    `UPDATE social_accounts SET is_active = ?, updated_at = ?
+     WHERE id = ? AND user_id = ?
      RETURNING *`,
-    [Boolean(isActive), id, userId]
+    [isActive ? 1 : 0, nowIso(), Number(id), Number(userId)]
   );
-  return mapSocialAccount(rows[0]);
+  return mapSocialAccount(row);
 }
 
 export async function deleteAccount(id, userId) {
-  const result = await query(
-    'DELETE FROM social_accounts WHERE id = $1 AND user_id = $2',
-    [id, userId]
-  );
-  return result.rowCount > 0;
+  const result = run('DELETE FROM social_accounts WHERE id = ? AND user_id = ?', [
+    Number(id),
+    Number(userId),
+  ]);
+  return result.changes > 0;
 }

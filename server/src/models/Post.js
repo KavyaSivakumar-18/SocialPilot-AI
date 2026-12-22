@@ -1,5 +1,5 @@
-import { query, withTransaction } from '../config/db.js';
-import { parseJson, toIsoOrNull, toPgTimestamp } from '../utils/dbHelpers.js';
+import { all, get, run, withTransaction } from '../config/db.js';
+import { nowIso, parseJson, toIsoOrNull, toSqlTimestamp } from '../utils/dbHelpers.js';
 
 export const POST_STATUSES = [
   'Draft',
@@ -58,42 +58,39 @@ export function mapPost(row) {
 }
 
 export async function findById(id) {
-  const { rows } = await query('SELECT * FROM posts WHERE id = $1 LIMIT 1', [id]);
-  return mapPost(rows[0]);
+  return mapPost(get('SELECT * FROM posts WHERE id = ? LIMIT 1', [Number(id)]));
 }
 
 export async function findByIdAndUser(id, userId) {
-  const { rows } = await query('SELECT * FROM posts WHERE id = $1 AND user_id = $2 LIMIT 1', [
-    id,
-    userId,
-  ]);
-  return mapPost(rows[0]);
+  return mapPost(
+    get('SELECT * FROM posts WHERE id = ? AND user_id = ? LIMIT 1', [Number(id), Number(userId)])
+  );
 }
 
 export async function listByUser(userId, filters = {}) {
-  const where = ['user_id = $1'];
-  const params = [userId];
+  const where = ['user_id = ?'];
+  const params = [Number(userId)];
 
   if (filters.status) {
+    where.push('status = ?');
     params.push(filters.status);
-    where.push(`status = $${params.length}`);
   }
   if (filters.platform) {
+    where.push('EXISTS (SELECT 1 FROM json_each(platforms) WHERE value = ?)');
     params.push(filters.platform);
-    where.push(`platforms @> jsonb_build_array($${params.length}::text)`);
   }
   if (filters.contentType) {
+    where.push('content_type = ?');
     params.push(filters.contentType);
-    where.push(`content_type = $${params.length}`);
   }
   if (filters.campaignId) {
+    where.push('campaign_id = ?');
     params.push(Number(filters.campaignId));
-    where.push(`campaign_id = $${params.length}`);
   }
   if (filters.search) {
-    params.push(`%${filters.search}%`);
-    const idx = params.length;
-    where.push(`(title ILIKE $${idx} OR caption ILIKE $${idx} OR description ILIKE $${idx})`);
+    const like = `%${filters.search}%`;
+    where.push('(title LIKE ? COLLATE NOCASE OR caption LIKE ? COLLATE NOCASE OR description LIKE ? COLLATE NOCASE)');
+    params.push(like, like, like);
   }
 
   const limit = Math.min(200, Math.max(1, Number(filters.limit) || 100));
@@ -101,20 +98,18 @@ export async function listByUser(userId, filters = {}) {
   const offset = (page - 1) * limit;
   const whereSql = where.join(' AND ');
 
-  const countRes = await query(`SELECT COUNT(*)::int AS total FROM posts WHERE ${whereSql}`, params);
-
-  const dataParams = [...params, limit, offset];
-  const { rows } = await query(
+  const countRow = get(`SELECT COUNT(*) AS total FROM posts WHERE ${whereSql}`, params);
+  const rows = all(
     `SELECT * FROM posts
      WHERE ${whereSql}
      ORDER BY created_at DESC
-     LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
-    dataParams
+     LIMIT ? OFFSET ?`,
+    [...params, limit, offset]
   );
 
   return {
     posts: rows.map(mapPost),
-    total: Number(countRes.rows[0]?.total || 0),
+    total: Number(countRow?.total || 0),
     page,
     limit,
   };
@@ -122,33 +117,29 @@ export async function listByUser(userId, filters = {}) {
 
 export async function getRecentCaptions(userId, limit = 100) {
   const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
-  const { rows } = await query(
-    'SELECT caption FROM posts WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2',
-    [userId, safeLimit]
-  );
-  return rows.map((r) => r.caption);
+  return all('SELECT caption FROM posts WHERE user_id = ? ORDER BY created_at DESC LIMIT ?', [
+    Number(userId),
+    safeLimit,
+  ]).map((r) => r.caption);
 }
 
 export async function insertManyPosts(items) {
   if (!items.length) return [];
-  return withTransaction(async (client) => {
+  return withTransaction(() => {
+    const now = nowIso();
     const inserted = [];
     for (const item of items) {
-      const { rows } = await client.query(
+      const row = get(
         `INSERT INTO posts (
           user_id, campaign_id, title, caption, description, hashtags, call_to_action,
           image_prompt, video_prompt, content_type, language, tone, media_url, media_type,
           platforms, scheduled_at, timezone, status, approved_at, platform_post_ids,
-          platform_responses, error_message, is_demo, analytics
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6::jsonb, $7,
-          $8, $9, $10, $11, $12, $13, $14,
-          $15::jsonb, $16, $17, $18, $19, $20::jsonb,
-          $21::jsonb, $22, $23, $24::jsonb
-        ) RETURNING *`,
+          platform_responses, error_message, is_demo, analytics, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING *`,
         [
-          item.userId,
-          item.campaignId || null,
+          Number(item.userId),
+          item.campaignId ? Number(item.campaignId) : null,
           item.title || '',
           item.caption,
           item.description || '',
@@ -162,14 +153,14 @@ export async function insertManyPosts(items) {
           item.mediaUrl || '',
           item.mediaType || 'none',
           JSON.stringify(item.platforms || ['instagram', 'facebook']),
-          toPgTimestamp(item.scheduledAt),
+          toSqlTimestamp(item.scheduledAt),
           item.timezone || 'UTC',
           item.status || 'Pending Approval',
-          toPgTimestamp(item.approvedAt),
+          toSqlTimestamp(item.approvedAt),
           JSON.stringify({ instagram: '', facebook: '' }),
           JSON.stringify({}),
           item.errorMessage || '',
-          Boolean(item.isDemo),
+          item.isDemo ? 1 : 0,
           JSON.stringify({
             impressions: null,
             reach: null,
@@ -178,9 +169,11 @@ export async function insertManyPosts(items) {
             shares: null,
             lastSyncedAt: null,
           }),
+          now,
+          now,
         ]
       );
-      inserted.push(mapPost(rows[0]));
+      inserted.push(mapPost(row));
     }
     return inserted;
   });
@@ -188,188 +181,183 @@ export async function insertManyPosts(items) {
 
 export async function updatePost(id, userId, fields) {
   const columnMap = {
-    title: ['title', null, (v) => v],
-    caption: ['caption', null, (v) => v],
-    description: ['description', null, (v) => v],
-    hashtags: ['hashtags', '::jsonb', (v) => JSON.stringify(v || [])],
-    callToAction: ['call_to_action', null, (v) => v],
-    imagePrompt: ['image_prompt', null, (v) => v],
-    videoPrompt: ['video_prompt', null, (v) => v],
-    contentType: ['content_type', null, (v) => v],
-    platforms: ['platforms', '::jsonb', (v) => JSON.stringify(v || [])],
-    mediaUrl: ['media_url', null, (v) => v],
-    mediaType: ['media_type', null, (v) => v],
-    scheduledAt: ['scheduled_at', null, toPgTimestamp],
-    timezone: ['timezone', null, (v) => v],
-    status: ['status', null, (v) => v],
-    approvedAt: ['approved_at', null, toPgTimestamp],
-    publishedAt: ['published_at', null, toPgTimestamp],
-    platformPostIds: ['platform_post_ids', '::jsonb', (v) => JSON.stringify(v || {})],
-    platformResponses: ['platform_responses', '::jsonb', (v) => JSON.stringify(v || {})],
-    errorMessage: ['error_message', null, (v) => v],
-    retryCount: ['retry_count', null, (v) => Number(v || 0)],
-    nextRetryAt: ['next_retry_at', null, toPgTimestamp],
-    lockedAt: ['locked_at', null, toPgTimestamp],
-    isDemo: ['is_demo', null, (v) => Boolean(v)],
-    analytics: ['analytics', '::jsonb', (v) => JSON.stringify(v || {})],
+    title: ['title', (v) => v],
+    caption: ['caption', (v) => v],
+    description: ['description', (v) => v],
+    hashtags: ['hashtags', (v) => JSON.stringify(v || [])],
+    callToAction: ['call_to_action', (v) => v],
+    imagePrompt: ['image_prompt', (v) => v],
+    videoPrompt: ['video_prompt', (v) => v],
+    contentType: ['content_type', (v) => v],
+    platforms: ['platforms', (v) => JSON.stringify(v || [])],
+    mediaUrl: ['media_url', (v) => v],
+    mediaType: ['media_type', (v) => v],
+    scheduledAt: ['scheduled_at', toSqlTimestamp],
+    timezone: ['timezone', (v) => v],
+    status: ['status', (v) => v],
+    approvedAt: ['approved_at', toSqlTimestamp],
+    publishedAt: ['published_at', toSqlTimestamp],
+    platformPostIds: ['platform_post_ids', (v) => JSON.stringify(v || {})],
+    platformResponses: ['platform_responses', (v) => JSON.stringify(v || {})],
+    errorMessage: ['error_message', (v) => v],
+    retryCount: ['retry_count', (v) => Number(v || 0)],
+    nextRetryAt: ['next_retry_at', toSqlTimestamp],
+    lockedAt: ['locked_at', toSqlTimestamp],
+    isDemo: ['is_demo', (v) => (v ? 1 : 0)],
+    analytics: ['analytics', (v) => JSON.stringify(v || {})],
   };
 
   const sets = [];
   const params = [];
   for (const [key, val] of Object.entries(fields)) {
     if (val === undefined || !(key in columnMap)) continue;
-    const [col, cast, transform] = columnMap[key];
+    const [col, transform] = columnMap[key];
+    sets.push(`${col} = ?`);
     params.push(transform(val));
-    sets.push(`${col} = $${params.length}${cast || ''}`);
   }
 
   if (sets.length === 0) {
     return userId !== null ? findByIdAndUser(id, userId) : findById(id);
   }
 
-  params.push(id);
-  const idIdx = params.length;
+  sets.push('updated_at = ?');
+  params.push(nowIso(), Number(id));
   if (userId !== null) {
-    params.push(userId);
-    const { rows } = await query(
-      `UPDATE posts SET ${sets.join(', ')}
-       WHERE id = $${idIdx} AND user_id = $${params.length}
-       RETURNING *`,
+    params.push(Number(userId));
+    const row = get(
+      `UPDATE posts SET ${sets.join(', ')} WHERE id = ? AND user_id = ? RETURNING *`,
       params
     );
-    return mapPost(rows[0]);
+    return mapPost(row);
   }
 
-  const { rows } = await query(
-    `UPDATE posts SET ${sets.join(', ')} WHERE id = $${idIdx} RETURNING *`,
-    params
-  );
-  return mapPost(rows[0]);
+  const row = get(`UPDATE posts SET ${sets.join(', ')} WHERE id = ? RETURNING *`, params);
+  return mapPost(row);
 }
 
 export async function bulkUpdateStatus(userId, postIds, status) {
   const numericIds = postIds.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0);
   if (!numericIds.length) return 0;
+  const placeholders = numericIds.map(() => '?').join(',');
+  const now = nowIso();
 
   let sql;
+  let params;
   if (status === 'Approved') {
     sql = `UPDATE posts
-           SET status = 'Approved', approved_at = NOW(), error_message = ''
-           WHERE user_id = $1 AND status <> 'Published' AND id = ANY($2::int[])`;
+           SET status = 'Approved', approved_at = ?, error_message = '', updated_at = ?
+           WHERE user_id = ? AND status <> 'Published' AND id IN (${placeholders})`;
+    params = [now, now, Number(userId), ...numericIds];
   } else if (status === 'Cancelled') {
     sql = `UPDATE posts
-           SET status = 'Cancelled', approved_at = NULL, scheduled_at = NULL
-           WHERE user_id = $1 AND status <> 'Published' AND id = ANY($2::int[])`;
+           SET status = 'Cancelled', approved_at = NULL, scheduled_at = NULL, updated_at = ?
+           WHERE user_id = ? AND status <> 'Published' AND id IN (${placeholders})`;
+    params = [now, Number(userId), ...numericIds];
   } else {
     sql = `UPDATE posts
-           SET status = 'Pending Approval', approved_at = NULL
-           WHERE user_id = $1 AND status <> 'Published' AND id = ANY($2::int[])`;
+           SET status = 'Pending Approval', approved_at = NULL, updated_at = ?
+           WHERE user_id = ? AND status <> 'Published' AND id IN (${placeholders})`;
+    params = [now, Number(userId), ...numericIds];
   }
 
-  const result = await query(sql, [userId, numericIds]);
-  return result.rowCount;
+  return run(sql, params).changes;
 }
 
 export async function deletePost(id, userId) {
-  const result = await query('DELETE FROM posts WHERE id = $1 AND user_id = $2', [id, userId]);
-  return result.rowCount > 0;
+  return run('DELETE FROM posts WHERE id = ? AND user_id = ?', [Number(id), Number(userId)]).changes > 0;
 }
 
 export async function hasScheduleConflict(userId, utcDate, excludePostId = null) {
-  const start = new Date(utcDate.getTime() - 5 * 60 * 1000);
-  const end = new Date(utcDate.getTime() + 5 * 60 * 1000);
-  const sql = excludePostId
-    ? `SELECT id FROM posts
-       WHERE user_id = $1 AND id <> $2 AND status = 'Scheduled'
-         AND scheduled_at BETWEEN $3 AND $4
-       LIMIT 1`
-    : `SELECT id FROM posts
-       WHERE user_id = $1 AND status = 'Scheduled'
-         AND scheduled_at BETWEEN $2 AND $3
-       LIMIT 1`;
-  const params = excludePostId
-    ? [userId, excludePostId, toPgTimestamp(start), toPgTimestamp(end)]
-    : [userId, toPgTimestamp(start), toPgTimestamp(end)];
-  const { rows } = await query(sql, params);
-  return rows.length > 0;
+  const start = toSqlTimestamp(new Date(utcDate.getTime() - 5 * 60 * 1000));
+  const end = toSqlTimestamp(new Date(utcDate.getTime() + 5 * 60 * 1000));
+  const row = excludePostId
+    ? get(
+        `SELECT id FROM posts
+         WHERE user_id = ? AND id <> ? AND status = 'Scheduled'
+           AND scheduled_at BETWEEN ? AND ?
+         LIMIT 1`,
+        [Number(userId), Number(excludePostId), start, end]
+      )
+    : get(
+        `SELECT id FROM posts
+         WHERE user_id = ? AND status = 'Scheduled'
+           AND scheduled_at BETWEEN ? AND ?
+         LIMIT 1`,
+        [Number(userId), start, end]
+      );
+  return Boolean(row);
 }
 
 export async function listScheduledDates(userId) {
-  const { rows } = await query(
+  return all(
     `SELECT scheduled_at FROM posts
-     WHERE user_id = $1 AND status = 'Scheduled' AND scheduled_at IS NOT NULL`,
-    [userId]
-  );
-  return rows.map((r) => toIsoOrNull(r.scheduled_at));
+     WHERE user_id = ? AND status = 'Scheduled' AND scheduled_at IS NOT NULL`,
+    [Number(userId)]
+  ).map((r) => toIsoOrNull(r.scheduled_at));
 }
 
 export async function listApprovedForScheduling(userId, campaignId = null, limit = 100) {
   const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
   if (campaignId) {
-    const { rows } = await query(
+    return all(
       `SELECT * FROM posts
-       WHERE user_id = $1 AND campaign_id = $2 AND status = 'Approved' AND approved_at IS NOT NULL
+       WHERE user_id = ? AND campaign_id = ? AND status = 'Approved' AND approved_at IS NOT NULL
        ORDER BY created_at ASC
-       LIMIT $3`,
-      [userId, Number(campaignId), safeLimit]
-    );
-    return rows.map(mapPost);
+       LIMIT ?`,
+      [Number(userId), Number(campaignId), safeLimit]
+    ).map(mapPost);
   }
-  const { rows } = await query(
+  return all(
     `SELECT * FROM posts
-     WHERE user_id = $1 AND status = 'Approved' AND approved_at IS NOT NULL
+     WHERE user_id = ? AND status = 'Approved' AND approved_at IS NOT NULL
      ORDER BY created_at ASC
-     LIMIT $2`,
-    [userId, safeLimit]
-  );
-  return rows.map(mapPost);
+     LIMIT ?`,
+    [Number(userId), safeLimit]
+  ).map(mapPost);
 }
 
 export async function listCalendarPosts(userId) {
-  const { rows } = await query(
+  return all(
     `SELECT * FROM posts
-     WHERE user_id = $1 AND scheduled_at IS NOT NULL
+     WHERE user_id = ? AND scheduled_at IS NOT NULL
        AND status IN ('Scheduled', 'Publishing', 'Published', 'Failed')
      ORDER BY scheduled_at ASC
      LIMIT 500`,
-    [userId]
-  );
-  return rows.map(mapPost);
+    [Number(userId)]
+  ).map(mapPost);
 }
 
 export async function getDashboardStats(userId) {
-  const { rows } = await query(
+  const r = get(
     `SELECT
-       COUNT(*)::int AS "totalGenerated",
-       COUNT(*) FILTER (WHERE status = 'Scheduled')::int AS scheduled,
-       COUNT(*) FILTER (WHERE status = 'Published')::int AS published,
-       COUNT(*) FILTER (WHERE status IN ('Draft', 'Generated', 'Pending Approval'))::int AS "pendingApproval",
-       COUNT(*) FILTER (WHERE status = 'Failed')::int AS failed
+       COUNT(*) AS totalGenerated,
+       SUM(CASE WHEN status = 'Scheduled' THEN 1 ELSE 0 END) AS scheduled,
+       SUM(CASE WHEN status = 'Published' THEN 1 ELSE 0 END) AS published,
+       SUM(CASE WHEN status IN ('Draft', 'Generated', 'Pending Approval') THEN 1 ELSE 0 END) AS pendingApproval,
+       SUM(CASE WHEN status = 'Failed' THEN 1 ELSE 0 END) AS failed
      FROM posts
-     WHERE user_id = $1`,
-    [userId]
+     WHERE user_id = ?`,
+    [Number(userId)]
   );
-  const r = rows[0] || {};
   return {
-    totalGenerated: Number(r.totalGenerated || 0),
-    scheduled: Number(r.scheduled || 0),
-    published: Number(r.published || 0),
-    pendingApproval: Number(r.pendingApproval || 0),
-    failed: Number(r.failed || 0),
+    totalGenerated: Number(r?.totalGenerated || 0),
+    scheduled: Number(r?.scheduled || 0),
+    published: Number(r?.published || 0),
+    pendingApproval: Number(r?.pendingApproval || 0),
+    failed: Number(r?.failed || 0),
   };
 }
 
 export async function listUpcomingScheduled(userId, limit = 6) {
   const safeLimit = Math.min(50, Math.max(1, Number(limit) || 6));
-  const { rows } = await query(
+  return all(
     `SELECT id, title, caption, platforms, status, scheduled_at
      FROM posts
-     WHERE user_id = $1 AND status = 'Scheduled' AND scheduled_at >= NOW()
+     WHERE user_id = ? AND status = 'Scheduled' AND scheduled_at >= ?
      ORDER BY scheduled_at ASC
-     LIMIT $2`,
-    [userId, safeLimit]
-  );
-  return rows.map((r) => ({
+     LIMIT ?`,
+    [Number(userId), nowIso(), safeLimit]
+  ).map((r) => ({
     id: r.id,
     title: r.title || '',
     caption: r.caption || '',
@@ -380,14 +368,15 @@ export async function listUpcomingScheduled(userId, limit = 6) {
 }
 
 export async function listWindowPosts(userId, rangeStart, rangeEnd) {
-  const { rows } = await query(
+  const s = toSqlTimestamp(rangeStart);
+  const e = toSqlTimestamp(rangeEnd);
+  return all(
     `SELECT status, scheduled_at, published_at
      FROM posts
-     WHERE user_id = $1
-       AND (scheduled_at BETWEEN $2 AND $3 OR published_at BETWEEN $2 AND $3)`,
-    [userId, toPgTimestamp(rangeStart), toPgTimestamp(rangeEnd)]
-  );
-  return rows.map((r) => ({
+     WHERE user_id = ?
+       AND ((scheduled_at BETWEEN ? AND ?) OR (published_at BETWEEN ? AND ?))`,
+    [Number(userId), s, e, s, e]
+  ).map((r) => ({
     status: r.status,
     scheduledAt: toIsoOrNull(r.scheduled_at),
     publishedAt: toIsoOrNull(r.published_at),
@@ -395,13 +384,12 @@ export async function listWindowPosts(userId, rangeStart, rangeEnd) {
 }
 
 export async function listAllForAnalytics(userId) {
-  const { rows } = await query(
+  return all(
     `SELECT id, status, platforms, scheduled_at, published_at, created_at, analytics, is_demo
      FROM posts
-     WHERE user_id = $1`,
-    [userId]
-  );
-  return rows.map((r) => ({
+     WHERE user_id = ?`,
+    [Number(userId)]
+  ).map((r) => ({
     id: r.id,
     status: r.status,
     platforms: parseJson(r.platforms, []),
@@ -415,53 +403,53 @@ export async function listAllForAnalytics(userId) {
 
 export async function listLivePublished(userId, limit = 25) {
   const safeLimit = Math.min(100, Math.max(1, Number(limit) || 25));
-  const { rows } = await query(
+  return all(
     `SELECT * FROM posts
-     WHERE user_id = $1 AND status = 'Published' AND is_demo = FALSE
+     WHERE user_id = ? AND status = 'Published' AND is_demo = 0
      ORDER BY published_at DESC
-     LIMIT $2`,
-    [userId, safeLimit]
-  );
-  return rows.map(mapPost);
+     LIMIT ?`,
+    [Number(userId), safeLimit]
+  ).map(mapPost);
 }
 
 // --- Publishing Engine atomic locking queries ---
 
 export async function recoverStaleLocks(timeoutMinutes) {
-  const cutoff = toPgTimestamp(new Date(Date.now() - timeoutMinutes * 60 * 1000));
-  await query(
-    `UPDATE posts SET status = 'Scheduled', locked_at = NULL
-     WHERE status = 'Publishing' AND locked_at < $1`,
-    [cutoff]
+  const cutoff = toSqlTimestamp(new Date(Date.now() - timeoutMinutes * 60 * 1000));
+  run(
+    `UPDATE posts SET status = 'Scheduled', locked_at = NULL, updated_at = ?
+     WHERE status = 'Publishing' AND locked_at < ?`,
+    [nowIso(), cutoff]
   );
 }
 
 export async function listDuePostIds(limit = 10) {
   const safeLimit = Math.min(50, Math.max(1, Number(limit) || 10));
-  const { rows } = await query(
+  const now = nowIso();
+  return all(
     `SELECT id FROM posts
      WHERE status = 'Scheduled'
        AND approved_at IS NOT NULL
-       AND scheduled_at <= NOW()
-       AND (next_retry_at IS NULL OR next_retry_at <= NOW())
+       AND scheduled_at <= ?
+       AND (next_retry_at IS NULL OR next_retry_at <= ?)
      ORDER BY scheduled_at ASC
-     LIMIT $1`,
-    [safeLimit]
-  );
-  return rows.map((r) => r.id);
+     LIMIT ?`,
+    [now, now, safeLimit]
+  ).map((r) => r.id);
 }
 
 export async function claimPostForPublishing(postId) {
-  const { rows } = await query(
+  const now = nowIso();
+  const row = get(
     `UPDATE posts
-     SET status = 'Publishing', locked_at = NOW()
-     WHERE id = $1
+     SET status = 'Publishing', locked_at = ?, updated_at = ?
+     WHERE id = ?
        AND status = 'Scheduled'
        AND approved_at IS NOT NULL
-       AND scheduled_at <= NOW()
-       AND (next_retry_at IS NULL OR next_retry_at <= NOW())
+       AND scheduled_at <= ?
+       AND (next_retry_at IS NULL OR next_retry_at <= ?)
      RETURNING *`,
-    [postId]
+    [now, now, Number(postId), now, now]
   );
-  return mapPost(rows[0]);
+  return mapPost(row);
 }

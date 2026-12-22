@@ -83,7 +83,7 @@ export default function Analytics() {
         <div>
           <h1 className="page-title">Analytics</h1>
           <p className="page-subtitle">
-            Real publishing statistics from your PostgreSQL Database and official connected platform APIs.
+            Real publishing statistics from your SQLite Database and official connected platform APIs.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -130,7 +130,7 @@ export default function Analytics() {
           value={summary.failed ?? 0}
           icon={AlertCircle}
           color="rose"
-          hint="Errors logged in PostgreSQL Database"
+          hint="Errors logged in SQLite Database"
         />
       </div>
 
@@ -266,7 +266,7 @@ export default function Analytics() {
             Publishing History ({history.length})
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Every live Meta API publish attempt, failure, and clearly labelled Demo Mode simulation recorded in PostgreSQL.
+            Every live Meta API publish attempt, failure, and clearly labelled Demo Mode simulation recorded in SQLite.
           </p>
         </div>
         {history.length === 0 ? (

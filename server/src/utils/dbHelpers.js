@@ -1,8 +1,15 @@
 /**
- * Converts a JS Date or ISO string to a UTC Date instance suitable for PostgreSQL TIMESTAMPTZ.
+ * Returns the current UTC timestamp in ISO-8601 format (sortable & SQLite-friendly).
+ */
+export function nowIso() {
+  return new Date().toISOString();
+}
+
+/**
+ * Converts a JS Date or ISO string to an ISO-8601 UTC string for SQLite TEXT columns.
  * Returns null for empty/invalid inputs.
  */
-export function toPgTimestamp(value) {
+export function toSqlTimestamp(value) {
   if (!value) return null;
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
@@ -10,7 +17,7 @@ export function toPgTimestamp(value) {
 }
 
 /**
- * Safely parses a PostgreSQL JSON/JSONB column value (node-postgres returns objects/arrays directly).
+ * Safely parses a JSON TEXT column value.
  */
 export function parseJson(value, fallback = null) {
   if (value === null || value === undefined) return fallback;
@@ -23,7 +30,7 @@ export function parseJson(value, fallback = null) {
 }
 
 /**
- * Converts a PostgreSQL TIMESTAMPTZ Date or ISO string to an ISO-8601 UTC string for JSON responses.
+ * Normalizes a SQLite timestamp TEXT string into an ISO-8601 UTC string.
  */
 export function toIsoOrNull(value) {
   if (!value) return null;

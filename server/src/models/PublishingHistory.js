@@ -1,5 +1,5 @@
-import { query } from '../config/db.js';
-import { parseJson, toIsoOrNull } from '../utils/dbHelpers.js';
+import { all, get } from '../config/db.js';
+import { nowIso, parseJson, toIsoOrNull } from '../utils/dbHelpers.js';
 
 export function mapHistoryRow(row) {
   if (!row) return null;
@@ -26,21 +26,31 @@ export async function recordHistory({
   response = {},
   error = '',
 }) {
-  const { rows } = await query(
+  const now = nowIso();
+  const row = get(
     `INSERT INTO publishing_history (
-      user_id, post_id, platform, status, platform_post_id, response, error
-    ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+      user_id, post_id, platform, status, platform_post_id, response, error, published_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING *`,
-    [userId, postId, platform, status, platformPostId, JSON.stringify(response || {}), error]
+    [
+      Number(userId),
+      Number(postId),
+      platform,
+      status,
+      platformPostId,
+      JSON.stringify(response || {}),
+      error,
+      now,
+      now,
+    ]
   );
-  return mapHistoryRow(rows[0]);
+  return mapHistoryRow(row);
 }
 
 export async function listByUser(userId, limit = 100) {
   const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
-  const { rows } = await query(
-    'SELECT * FROM publishing_history WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2',
-    [userId, safeLimit]
-  );
-  return rows.map(mapHistoryRow);
+  return all(
+    'SELECT * FROM publishing_history WHERE user_id = ? ORDER BY created_at DESC LIMIT ?',
+    [Number(userId), safeLimit]
+  ).map(mapHistoryRow);
 }

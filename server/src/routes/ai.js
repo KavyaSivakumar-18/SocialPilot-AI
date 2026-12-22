@@ -180,7 +180,7 @@ router.post('/generate-facebook-post', validate(singlePostSchema), async (req, r
   }
 });
 
-// Save a single AI-generated post into the Content Library (PostgreSQL)
+// Save a single AI-generated post into the Content Library (SQLite)
 router.post('/save-post', validate(savePostSchema), async (req, res, next) => {
   try {
     const [saved] = await PostModel.insertManyPosts([

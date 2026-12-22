@@ -3,23 +3,36 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+const serverRoot = path.resolve(__dirname, '../..');
+dotenv.config({ path: path.resolve(serverRoot, '.env') });
+
+const rawDbPath = process.env.SQLITE_DB_PATH || './database/socialpilot_ai.db';
+const resolvedDbPath = path.isAbsolute(rawDbPath)
+  ? rawDbPath
+  : path.resolve(serverRoot, rawDbPath);
+
+const rawUploadsDir = process.env.UPLOADS_DIR || './uploads';
+const resolvedUploadsDir = path.isAbsolute(rawUploadsDir)
+  ? rawUploadsDir
+  : path.resolve(serverRoot, rawUploadsDir);
+
+const normalizeOrigin = (url) => String(url || '').trim().replace(/\/+$/, '');
+const clientUrl = normalizeOrigin(process.env.CLIENT_URL || 'http://localhost:5173');
+const serverPublicUrl = normalizeOrigin(process.env.SERVER_PUBLIC_URL || 'http://localhost:5000');
+const extraCorsOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map(normalizeOrigin)
+  .filter(Boolean);
 
 const env = {
   port: Number(process.env.PORT) || 5000,
   nodeEnv: process.env.NODE_ENV || 'development',
-  clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
-  serverPublicUrl: process.env.SERVER_PUBLIC_URL || 'http://localhost:5000',
+  clientUrl,
+  corsOrigins: Array.from(new Set([clientUrl, ...extraCorsOrigins].filter(Boolean))),
+  serverPublicUrl,
 
-  db: {
-    host: process.env.DB_HOST || '127.0.0.1',
-    port: Number(process.env.DB_PORT) || 5432,
-    user: process.env.DB_USER || 'postgres',
-    password: process.env.DB_PASSWORD || '',
-    database: process.env.DB_NAME || 'socialpilot_ai',
-    max: Number(process.env.DB_POOL_MAX) || 10,
-    ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
-  },
+  sqliteDbPath: resolvedDbPath,
+  uploadsDir: resolvedUploadsDir,
 
   jwtSecret: process.env.JWT_SECRET || '',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
@@ -35,7 +48,7 @@ const env = {
   geminiMaxRetries: Math.min(3, Math.max(1, Number(process.env.GEMINI_MAX_RETRIES) || 3)),
 
   imageApiProvider: (process.env.IMAGE_API_PROVIDER || 'gemini').toLowerCase(),
-  geminiImagenModel: process.env.GEMINI_IMAGEN_MODEL || 'imagen-3.0-generate-002',
+  geminiImagenModel: process.env.GEMINI_IMAGEN_MODEL || 'gemini-3.1-flash-image',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   openaiImageModel: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1',
 

@@ -63,9 +63,9 @@ export default function Settings() {
 
   const integrations = [
     {
-      label: 'PostgreSQL Database',
+      label: 'SQLite Database',
       configured: status?.dbConnected,
-      detail: `Database: ${status?.dbName || 'socialpilot_ai'} (DB_HOST, DB_USER, DB_PASSWORD in server/.env)`,
+      detail: `Database file: ${status?.dbName || 'socialpilot_ai.db'} (SQLITE_DB_PATH in server/.env)`,
     },
     {
       label: 'Gemini API (Text & Captions)',

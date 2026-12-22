@@ -23,14 +23,12 @@ const profileSchema = z.object({
 router.get('/status', (_req, res) => {
   res.json({
     dbConnected: isDbConnected(),
-    dbEngine: 'PostgreSQL',
-    dbName: env.db.database,
+    dbEngine: 'SQLite',
+    dbName: 'socialpilot_ai.db',
     geminiConfigured: isGeminiConfigured(),
     imageApiConfigured: isImageApiConfigured(),
     imageProvider: env.imageApiProvider,
     imageModel: env.imageApiProvider === 'openai' ? env.openaiImageModel : env.geminiImagenModel,
-    imageVertexOnlyWarning:
-      env.imageApiProvider === 'gemini' && !String(env.geminiImagenModel || '').startsWith('gemini-'),
     videoApiConfigured: isVideoApiConfigured(),
     videoProvider: env.videoApiProvider || null,
     metaOAuthConfigured: isMetaOAuthConfigured(),

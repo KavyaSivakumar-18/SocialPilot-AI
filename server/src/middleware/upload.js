@@ -1,11 +1,10 @@
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
-import { fileURLToPath } from 'url';
+import env from '../config/env.js';
 import { AppError } from './errorHandler.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const UPLOADS_ROOT = path.resolve(__dirname, '../../uploads');
+export const UPLOADS_ROOT = env.uploadsDir;
 export const IMAGES_DIR = path.join(UPLOADS_ROOT, 'images');
 export const VIDEOS_DIR = path.join(UPLOADS_ROOT, 'videos');
 

@@ -28,7 +28,7 @@ function isTemporaryError(message = '') {
 }
 
 /**
- * Atomically claims and publishes a single due approved post using PostgreSQL UPDATE ... RETURNING.
+ * Atomically claims and publishes a single due approved post using SQLite UPDATE ... RETURNING.
  */
 async function processSinglePost(postId) {
   const post = await PostModel.claimPostForPublishing(postId);

@@ -168,19 +168,10 @@ export default function Images() {
           <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div className="text-sm space-y-1">
             <p className="font-semibold text-amber-900 dark:text-amber-200">
-              {configStatus.imageVertexOnlyWarning
-                ? `Configured model "${configStatus.imageModel}" requires Vertex AI`
-                : 'Google AI Studio Image Quota Notice'}
+              Google AI Studio Image Model: <code className="font-mono text-xs">{configStatus.imageModel || 'gemini-3.1-flash-image'}</code> (via <code className="font-mono text-xs">generateContent</code>)
             </p>
             <p className="text-amber-800 dark:text-amber-300/90 leading-relaxed">
-              {configStatus.imageVertexOnlyWarning ? (
-                <>
-                  <code className="font-mono text-xs">{configStatus.imageModel}</code> uses{' '}
-                  <code className="font-mono text-xs">generateImages</code>, which is only supported on Vertex AI / Gemini Enterprise Agent Platform — not Google AI Studio API keys.{' '}
-                </>
-              ) : null}
-              AI image models on Google AI Studio (<code className="font-mono text-xs">gemini-2.5-flash-image</code>,{' '}
-              <code className="font-mono text-xs">gemini-3.1-flash-lite-image</code>) also require billing/image quota (free-tier keys return HTTP <code className="font-mono text-xs">429</code>). Manual <strong>Upload Image</strong> above is fully working and can be attached directly to any post.
+              Vertex AI is <strong>not</strong> required. However, Google AI Studio free-tier API keys currently grant 0 image-generation quota (HTTP <code className="font-mono text-xs">429</code> until billing is enabled in AI Studio). Manual <strong>Upload Image</strong> above works immediately, and images can be previewed, downloaded, and attached to any post.
             </p>
           </div>
         </div>

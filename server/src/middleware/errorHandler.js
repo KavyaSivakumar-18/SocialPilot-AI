@@ -21,30 +21,23 @@ export function errorHandler(err, req, res, _next) {
     return res.status(400).json({ message: msg });
   }
 
-  // PostgreSQL unique constraint violation
-  if (err.code === '23505') {
+  // SQLite constraint errors
+  if (err.code === 'SQLITE_CONSTRAINT_UNIQUE' || err.code === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
     return res.status(409).json({ message: 'A record with that unique value already exists.' });
   }
 
-  // PostgreSQL foreign key constraint violation
-  if (err.code === '23503') {
+  if (err.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
     return res.status(400).json({ message: 'Referenced database record does not exist or is in use.' });
   }
 
-  // PostgreSQL invalid input syntax (e.g. bad integer/timestamp format)
-  if (err.code === '22P02') {
-    return res.status(400).json({ message: 'Invalid input value format.' });
+  if (err.code === 'SQLITE_CONSTRAINT_CHECK') {
+    return res.status(400).json({ message: 'Invalid value provided for a constrained field.' });
   }
 
-  // PostgreSQL connection / auth / missing DB errors
-  if (
-    err.code === 'ECONNREFUSED' ||
-    err.code === '28P01' ||
-    err.code === '3D000' ||
-    err.code === 'ETIMEDOUT'
-  ) {
+  if (err.code === 'SQLITE_BUSY' || err.code === 'SQLITE_LOCKED') {
     return res.status(503).json({
-      message: `PostgreSQL database error (${err.code}). Verify DB credentials in server/.env and that database socialpilot_ai exists.`,
+      message: 'SQLite Database is briefly busy. Please retry in a moment.',
+      retryable: true,
     });
   }
 
